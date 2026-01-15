@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>KALEIDOSCOPE</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #fff;
+  transition: background-color 3s ease;
+}
+
+/* ===== Canvas ===== */
+canvas {
+  position: fixed;
+  inset: 0;
+}
+
+/* ===== Controls ===== */
+#controls {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: env(safe-area-inset-bottom, 0px);
+  margin-bottom: 16px;
+
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+
+  background: rgba(0,0,0,0.65);
+  border-radius: 10px;
+  z-index: 10;
+}
+
+label {
+  font-size: 11px;
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+input[type="file"] {
+  color: #fff;
+  font-size: 11px;
+}
+
+button {
+  padding: 6px 10px;
+  font-size: 12px;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+input[type="range"] {
+  width: 90px;
+}
+</style>
+</head>
+
+<body>
+
+<div id="controls">
+  <input type="file" id="imageLoader" accept="image/*" multiple>
+  <label>
+    Slices
+    <input type="range" id="sliceRange" min="3" max="24" value="12">
+  </label>
+  <button id="gyroBtn">🌀 ジャイロON</button>
+</div>
+
+<canvas id="canvas"></canvas>
+
+<script>
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+
+const imageLoader = document.getElementById("imageLoader");
+const sliceRange = document.getElementById("sliceRange");
+const gyroBtn = document.getElementById("gyroBtn");
+
+/* ===== Resize ===== */
+function resize() {
+  canvas.width = innerWidth;
+  canvas.height = innerHeight;
+}
+resize();
+addEventListener("resize", resize);
+
+/* ===== State ===== */
+let images = [];
+let idx = 0;
+let fade = 1;
+
+let angle = 0;
+const AUTO_ROTATE = 0.00012;
+
+let gyroX = 0;
+let gyroY = 0;
+let gyroEnabled = false;
+
+let scale = 1;
+const BASE_SCALE = 1;
+const SCALE_SENS = 0.0005;
+
+/* ===== Background Palette ===== */
+let palette = [];
+let bgTimer;
+
+/* ===== Gyro Permission ===== */
+gyroBtn.onclick = async () => {
+  if (typeof DeviceOrientationEvent?.requestPermission === "function") {
+    const res = await DeviceOrientationEvent.requestPermission();
+    if (res !== "granted") return;
+  }
+  gyroEnabled = true;
+  gyroBtn.textContent = "🌀 ジャイロON✔";
+};
+
+addEventListener("deviceorientation", e => {
+  if (!gyroEnabled) return;
+  gyroX = e.gamma || 0;
+  gyroY = e.beta || 0;
+});
+
+/* ===== Image Load ===== */
+imageLoader.onchange = () => {
+  images = [];
+  idx = 0;
+
+  for (const f of imageLoader.files) {
+    const img = new Image();
+    img.src = URL.createObjectURL(f);
+    img.onload = () => {
+      makePalette(img);
+      startBg();
+    };
+    images.push(img);
+  }
+};
+
+/* ===== Shake to Change Image ===== */
+addEventListener("devicemotion", e => {
+  if (!images.length) return;
+  const a = e.accelerationIncludingGravity;
+  if (!a) return;
+  if (Math.abs(a.x) + Math.abs(a.y) + Math.abs(a.z) > 30) {
+    idx = (idx + 1) % images.length;
+    fade = 0;
+    makePalette(images[idx]);
+  }
+});
+
+/* ===== Background Color ===== */
+function makePalette(img) {
+  const c = document.createElement("canvas");
+  const x = c.getContext("2d");
+  c.width = c.height = 40;
+  x.drawImage(img, 0, 0, 40, 40);
+  const d = x.getImageData(0, 0, 40, 40).data;
+  const m = {};
+  for (let i = 0; i < d.length; i += 40) {
+    const h = ((d[i]<<16)|(d[i+1]<<8)|d[i+2]).toString(16).padStart(6,"0");
+    m[h] = (m[h] || 0) + 1;
+  }
+  palette = Object.keys(m)
+    .sort((a,b)=>m[b]-m[a])
+    .slice(0,4)
+    .map(h=>`#${h}`);
+}
+
+function startBg() {
+  clearInterval(bgTimer);
+  bgTimer = setInterval(() => {
+    if (palette.length) {
+      document.body.style.backgroundColor =
+        palette[Math.random() * palette.length | 0];
+    }
+  }, 3000);
+}
+
+/* ===== Draw ===== */
+function draw() {
+  requestAnimationFrame(draw);
+  if (!images.length) return;
+
+  const img = images[idx];
+
+  angle += AUTO_ROTATE;
+
+  const g = Math.sqrt(gyroX*gyroX + gyroY*gyroY);
+  const targetScale = BASE_SCALE + g * SCALE_SENS;
+  scale += (targetScale - scale) * 0.03;
+
+  const w = canvas.width;
+  const h = canvas.height;
+  const cx = w / 2;
+  const cy = h / 2;
+  const r = Math.min(w, h) * 0.46;
+
+  fade = Math.min(1, fade + 0.04);
+  ctx.globalAlpha = fade;
+  ctx.clearRect(0, 0, w, h);
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(angle);
+
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.clip();
+
+  const slices = +sliceRange.value;
+  const a2 = Math.PI * 2 / slices;
+
+  const iw = img.width;
+  const ih = img.height;
+
+  for (let i = 0; i < slices; i++) {
+    ctx.save();
+    ctx.rotate(i * a2);
+    if (i % 2) ctx.scale(-1, 1);
+
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, r, -a2 / 2, a2 / 2);
+    ctx.closePath();
+    ctx.clip();
+
+    ctx.scale(scale, scale);
+
+    for (let x = -4; x <= 4; x++) {
+      for (let y = -4; y <= 4; y++) {
+        ctx.drawImage(
+          img,
+          -iw / 2 + x * iw,
+          -ih / 2 + y * ih,
+          iw,
+          ih
+        );
+      }
+    }
+    ctx.restore();
+  }
+
+  ctx.restore();
+  ctx.globalAlpha = 1;
+}
+
+requestAnimationFrame(draw);
+</script>
+
+</body>
+</html>
+
+
+
+
+
+
+
+
+
+
